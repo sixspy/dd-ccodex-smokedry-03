@@ -124,9 +124,89 @@ CREATE TABLE IF NOT EXISTS shadow_isolates (
   created_at TEXT NOT NULL
 );
 
+-- sm_f03：挂杆载重复核结论账。甲路径把复核结论与挂架高度放进同一事务，
+-- 每笔结论带 txn_id，与 rack_lift_events 同笔血缘。
+CREATE TABLE IF NOT EXISTS rod_load_reviews (
+  id INTEGER PRIMARY KEY,
+  txn_id TEXT NOT NULL UNIQUE,
+  room_code TEXT NOT NULL,
+  run_code TEXT NOT NULL REFERENCES kiln_runs(run_code),
+  rod_no TEXT NOT NULL,
+  review_passed INTEGER NOT NULL,
+  load_kg REAL,
+  path TEXT NOT NULL,
+  conclusion TEXT NOT NULL,
+  operator TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+-- sm_f03：乙路径的升架愿望影子匣。记愿望不动 hang_rods.rack_level，
+-- 复核通过后由同一提交核心原子升正并回挂 event_id。
+CREATE TABLE IF NOT EXISTS rack_raise_wishes (
+  id INTEGER PRIMARY KEY,
+  wish_code TEXT NOT NULL UNIQUE,
+  room_code TEXT NOT NULL,
+  run_code TEXT NOT NULL REFERENCES kiln_runs(run_code),
+  rod_no TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at TEXT NOT NULL,
+  approved_at TEXT,
+  approved_by TEXT,
+  event_id INTEGER
+);
+
+-- sm_f03：升架唯一正式落库台账。甲/乙/bump 三路都只写这一张表并更新
+-- hang_rods.rack_level；(杆, from, to) 唯一，杜绝并发下同一档留两条。
+CREATE TABLE IF NOT EXISTS rack_lift_events (
+  id INTEGER PRIMARY KEY,
+  txn_id TEXT NOT NULL UNIQUE,
+  path TEXT NOT NULL,
+  room_code TEXT NOT NULL,
+  run_code TEXT NOT NULL,
+  rod_no TEXT NOT NULL,
+  from_level INTEGER NOT NULL,
+  to_level INTEGER NOT NULL,
+  review_id INTEGER REFERENCES rod_load_reviews(id),
+  wish_id INTEGER REFERENCES rack_raise_wishes(id),
+  plate_token TEXT,
+  operator TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE (room_code, rod_no, from_level, to_level)
+);
+
+-- sm_f03：挂杆升降互斥牌（当前牌面，一杆一牌）。认领是原子 INSERT，
+-- 抢不到主键冲突即 RackBusy；提交结束在同一流程里归还（DELETE）。
+CREATE TABLE IF NOT EXISTS rack_lift_plates (
+  room_code TEXT NOT NULL,
+  rod_no TEXT NOT NULL,
+  token TEXT NOT NULL UNIQUE,
+  txn_id TEXT NOT NULL,
+  path TEXT NOT NULL,
+  holder TEXT NOT NULL,
+  acquired_at TEXT NOT NULL,
+  PRIMARY KEY (room_code, rod_no)
+);
+
+-- sm_f03：互斥牌领用/归还/拒领流水，争用测试与排障都读它。
+CREATE TABLE IF NOT EXISTS rack_lift_token_log (
+  id INTEGER PRIMARY KEY,
+  room_code TEXT NOT NULL,
+  rod_no TEXT NOT NULL,
+  token TEXT,
+  txn_id TEXT,
+  path TEXT NOT NULL,
+  action TEXT NOT NULL,
+  detail TEXT,
+  created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_curve_run_time ON curve_points (run_code, sampled_at);
 CREATE INDEX IF NOT EXISTS idx_hang_run ON rod_hangs (run_code);
 CREATE INDEX IF NOT EXISTS idx_flavor_run ON flavor_draws (run_code);
+CREATE INDEX IF NOT EXISTS idx_rack_events_rod ON rack_lift_events (room_code, rod_no);
+CREATE INDEX IF NOT EXISTS idx_rack_wishes_run ON rack_raise_wishes (run_code, rod_no);
+CREATE INDEX IF NOT EXISTS idx_reviews_rod ON rod_load_reviews (room_code, rod_no);
 """
 
 
@@ -140,9 +220,11 @@ def db_path() -> Path:
 def connect() -> sqlite3.Connection:
     path = db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path)
+    conn = sqlite3.connect(path, timeout=15.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    # 并发双请求争同一根杆时，写锁等待而不是立刻 database is locked
+    conn.execute("PRAGMA busy_timeout = 8000")
     return conn
 
 

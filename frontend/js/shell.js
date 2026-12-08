@@ -28,6 +28,7 @@ if (!window.Vue) {
         curves: null,
         flavor: null,
         shadow: [],
+        rackWishes: [],
         cutList: [],
         rodNo: "",
         error: "",
@@ -110,18 +111,20 @@ if (!window.Vue) {
         this.pendingText = "";
         this.error = "";
         try {
-          const [detail, rods, curves, flavor, shadow] = await Promise.all([
+          const [detail, rods, curves, flavor, shadow, rackWishes] = await Promise.all([
             request(`/api/smoke/kiln-runs/${code}`, { token: this.token }),
             request(`/api/smoke/kiln-runs/${code}/hang-rods`, { token: this.token }),
             request(`/api/smoke/kiln-runs/${code}/curves`, { token: this.token }),
             request(`/api/smoke/kiln-runs/${code}/flavor-draws`, { token: this.token }),
             request(`/api/smoke/shadow-isolates?run_code=${code}`, { token: this.token }),
+            request(`/api/smoke/rack-lift/wishes?run_code=${code}`, { token: this.token }),
           ]);
           this.detail = detail;
           this.rods = rods;
           this.curves = curves;
           this.flavor = flavor;
           this.shadow = shadow;
+          this.rackWishes = rackWishes;
           const occupied = rods.cells.find((cell) => cell.occupied);
           this.rodNo = occupied ? occupied.rod_no : rods.cells[0].rod_no;
         } catch (err) {
@@ -148,6 +151,56 @@ if (!window.Vue) {
           this.pendingText = data.observation.text;
         } catch (err) {
           this.error = err.message;
+        }
+      },
+      async onRackAction(action) {
+        if (!this.runCode || !action || !action.rod_no) {
+          return;
+        }
+        this.error = "";
+        const rod = this.rods ? this.rods.cells.find((cell) => cell.rod_no === action.rod_no) : null;
+        try {
+          let data;
+          if (action.kind === "jia") {
+            data = await request("/api/smoke/rack-lift/jia/commit", {
+              method: "POST",
+              token: this.token,
+              body: {
+                run_code: this.runCode,
+                rod_no: action.rod_no,
+                review_passed: true,
+                load_kg: rod ? rod.wet_kg : null,
+              },
+            });
+          } else if (action.kind === "wish") {
+            data = await request("/api/smoke/rack-lift/yi/wish", {
+              method: "POST",
+              token: this.token,
+              body: { run_code: this.runCode, rod_no: action.rod_no, reason: "挂杆热力页发起升架愿望" },
+            });
+          } else if (action.kind === "approve") {
+            data = await request(`/api/smoke/rack-lift/yi/wishes/${action.wish_id}/approve`, {
+              method: "POST",
+              token: this.token,
+              body: { review_passed: true },
+            });
+          } else if (action.kind === "bump") {
+            data = await request("/api/smoke/rack-lift/bump", {
+              method: "POST",
+              token: this.token,
+              body: { run_code: this.runCode, rod_no: action.rod_no },
+            });
+          } else {
+            throw new Error("不认识的挂架动作");
+          }
+          await this.loadRun(this.runCode);
+          this.pendingText = data.message || data.outcome || "挂架动作已处理";
+        } catch (err) {
+          this.error = err.message;
+          if (this.authGone(err)) {
+            this.token = "";
+            sessionStorage.removeItem(TOKEN_KEY);
+          }
         }
       },
       onKey(evt) {
@@ -218,8 +271,10 @@ if (!window.Vue) {
             :rods="rods"
             :rod-no="rodNo"
             :shadow="shadow"
+            :wishes="rackWishes"
             @pick="pickRod"
             @cut="onCut"
+            @rack-action="onRackAction"
           />
           <flavor-board
             v-else

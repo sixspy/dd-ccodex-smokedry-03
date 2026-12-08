@@ -12,8 +12,8 @@ const ACTIONS = [
 
 export const RodHeat = {
   components: { PendingStrip },
-  props: ["rods", "rodNo", "shadow"],
-  emits: ["pick", "cut"],
+  props: ["rods", "rodNo", "shadow", "wishes"],
+  emits: ["pick", "cut", "rack-action"],
   computed: {
     gridStyle() {
       const cols = this.rods ? this.rods.cols : 6;
@@ -25,11 +25,29 @@ export const RodHeat = {
       }
       return this.rods.cells.find((cell) => cell.rod_no === this.rodNo) || null;
     },
+    pendingWishes() {
+      if (!this.selected || !Array.isArray(this.wishes)) {
+        return [];
+      }
+      return this.wishes.filter(
+        (wish) => wish.rod_no === this.selected.rod_no && wish.status === "pending",
+      );
+    },
     actions() {
       return ACTIONS;
     },
   },
-  methods: { heatColor, heatInk, kg },
+  methods: {
+    heatColor,
+    heatInk,
+    kg,
+    rackAction(kind, extra = {}) {
+      if (!this.selected) {
+        return;
+      }
+      this.$emit("rack-action", { kind, rod_no: this.selected.rod_no, ...extra });
+    },
+  },
   template: `
     <section class="rod-page" v-if="rods">
       <div class="rod-head">
@@ -68,6 +86,31 @@ export const RodHeat = {
         <span v-if="selected.lots.length">批次 {{ selected.lots.join("、") }}</span>
         <span v-if="selected.origin_rooms.length">来源 {{ selected.origin_rooms.join("、") }}</span>
       </div>
+      <section class="rack-lift-panel" v-if="selected">
+        <div class="rack-lift-head">
+          <strong>sm_f03 挂架升降</strong>
+          <span class="rack-lift-state">
+            {{ selected.rod_no }} · 档位 <b>{{ selected.rack_name }}</b>（{{ selected.rack_level }}）
+            · 载重{{ selected.load_reviewed ? "已复核" : "未复核" }}
+            · 在挂 {{ selected.wet_kg }} 公斤
+          </span>
+        </div>
+        <p class="rack-lift-rule">主链路：挂杆载重未复核禁升降挂架。甲路把复核结论与挂架高度同事务整笔提交；乙路先把升架愿望记入影子匣，复核通过再原子升正。两路共用一本升架台账与一块互斥牌，空载重桩整笔作废。</p>
+        <div class="rack-btn-row">
+          <button class="rack-btn jia" type="button" @click="rackAction('jia')">甲 · 复核结论＋升架整笔</button>
+          <button class="rack-btn yi" type="button" @click="rackAction('wish')">乙 · 记升架愿望入影子匣</button>
+          <button class="rack-btn bump" type="button" @click="rackAction('bump')">互斥顶一档</button>
+        </div>
+        <div class="wish-pending" v-if="pendingWishes.length">
+          <span class="wish-label">影子匣待批愿望：</span>
+          <span class="wish-chip" v-for="wish in pendingWishes" :key="wish.id">
+            {{ wish.wish_code }}（{{ wish.created_at }}）
+            <button class="rack-btn approve" type="button" @click="rackAction('approve', { wish_id: wish.id })">
+              复核通过·原子升正
+            </button>
+          </span>
+        </div>
+      </section>
       <p class="shadow-line" v-if="shadow && shadow.length">
         影子搁置：
         <span v-for="item in shadow" :key="item.blank_lot">{{ item.blank_lot }} {{ item.reason }}</span>

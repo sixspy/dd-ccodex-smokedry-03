@@ -8,6 +8,7 @@ from fastapi.staticfiles import StaticFiles
 
 from backend.smokehouse.db import connect, init_schema
 from backend.smokehouse.routes_cuts import router as cut_router
+from backend.smokehouse.routes_rack_lift import router as rack_lift_router
 from backend.smokehouse.routes_read import router as read_router
 from backend.smokehouse.seed import seed_all
 
@@ -39,6 +40,7 @@ def create_app() -> FastAPI:
     app = FastAPI(title="烟熏干制房", lifespan=lifespan)
     app.include_router(read_router)
     app.include_router(cut_router)
+    app.include_router(rack_lift_router)
     app.mount("/", StaticFiles(directory=str(FRONTEND), html=True), name="ui")
     return app
 
